@@ -679,6 +679,17 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing:
 
 .once-note { margin: 0 0 18px; line-height: 1.5; text-align: left; }
 
+/* inline "Are you X?" confirmation, replaces the Find button */
+.confirm-box {
+  margin-top: 22px; padding: 18px; border-radius: 14px; text-align: center;
+  background: var(--red-soft); border: 1.5px solid var(--red);
+  animation: rise .25s ease both;
+}
+.confirm-box p { margin: 0 0 14px; font-size: 1.05rem; color: var(--ink); }
+.confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.confirm-actions .btn { width: 100%; }
+.confirm-actions .btn-ghost { background: #fff; }
+
 .mine-card h3 { margin: 0 0 12px; font-size: 1.15rem; }
 .mine-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .mine-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--paper); padding: 10px 12px; border-radius: 12px; }

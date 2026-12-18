@@ -30,6 +30,7 @@ export default function BucketPage({ code, toast }) {
   const [drawing, setDrawing] = useState(null)
   const [mine, setMine, checked] = useMyDraw(code)
   const [peek, setPeek] = useState(false)
+  const [confirming, setConfirming] = useState(false) // inline "Are you X?" step
 
   useEffect(
     () =>
@@ -84,12 +85,7 @@ export default function BucketPage({ code, toast }) {
 
   async function startDraw() {
     if (!validShaker || busy) return
-    if (
-      !confirm(
-        `Are you ${validShaker}? You can draw only once.`
-      )
-    )
-      return
+    setConfirming(false)
     setBusy(true)
     try {
       const result = await drawFriend(code, validShaker)
@@ -99,6 +95,11 @@ export default function BucketPage({ code, toast }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  function pickShaker(name) {
+    setShaker(name)
+    setConfirming(false)
   }
 
   function finishDraw() {
@@ -176,7 +177,7 @@ export default function BucketPage({ code, toast }) {
                     role="radio"
                     aria-checked={validShaker === w}
                     className={`shaker ${validShaker === w ? 'selected' : ''}`}
-                    onClick={() => setShaker(w)}
+                    onClick={() => pickShaker(w)}
                   >
                     <span className="avatar">{w[0]?.toUpperCase()}</span>
                     {w}
@@ -184,9 +185,29 @@ export default function BucketPage({ code, toast }) {
                 ))}
               </div>
 
-              <button className="btn btn-red btn-xl find-btn" disabled={!validShaker || busy} onClick={startDraw}>
-                {busy ? 'Shaking…' : validShaker ? `🎄 Find ${validShaker}'s Friend` : 'Select your name first'}
-              </button>
+              {confirming && validShaker && !busy ? (
+                <div className="confirm-box" role="alertdialog" aria-labelledby="confirm-title">
+                  <p id="confirm-title">
+                    Are you <strong>{validShaker}</strong>? You can draw only once.
+                  </p>
+                  <div className="confirm-actions">
+                    <button className="btn btn-ghost" onClick={() => setConfirming(false)}>
+                      No, go back
+                    </button>
+                    <button className="btn btn-red" onClick={startDraw} autoFocus>
+                      🎄 Yes, draw
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  className="btn btn-red btn-xl find-btn"
+                  disabled={!validShaker || busy}
+                  onClick={() => setConfirming(true)}
+                >
+                  {busy ? 'Shaking…' : validShaker ? `🎄 Find ${validShaker}'s Friend` : 'Select your name first'}
+                </button>
+              )}
               <p className="muted center small">
                 {bucket.drawnShakers.length} of {bucket.members.length} people have found their friend
               </p>
