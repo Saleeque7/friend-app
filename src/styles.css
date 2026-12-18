@@ -232,6 +232,8 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing:
 .cta-band p { margin: 8px 0 0; color: rgba(255,255,255,.85); }
 
 .foot { text-align: center; color: var(--muted); font-size: .85rem; padding: 48px 16px calc(28px + env(safe-area-inset-bottom)); }
+.foot a { color: var(--red); font-weight: 700; text-decoration: none; border-bottom: 1px solid transparent; transition: border-color .2s; }
+.foot a:hover { border-bottom-color: var(--red); }
 
 /* =========================================================
    INNER PAGES (draw, admin)

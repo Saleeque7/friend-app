@@ -33,7 +33,12 @@ export default function App() {
   return (
     <div className="app">
       {page}
-      <footer className="foot">Made with ❤️ for Christmas</footer>
+      <footer className="foot">
+        Made with ❤️ for Christmas · Developed by{' '}
+        <a href="https://saleeque.vercel.app/" target="_blank" rel="noopener noreferrer">
+          Saleeque
+        </a>
+      </footer>
       {toast && <div className="toast">{toast}</div>}
     </div>
   )
