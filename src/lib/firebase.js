@@ -194,7 +194,7 @@ export async function drawFriend(code, shaker) {
       if (b.drawnShakers.some((d) => lower(d) === lower(shaker)))
         throw new Error(`${shaker} has already found a friend`)
       if ((await tx.get(drawerRef)).exists())
-        throw new Error('This device has already drawn a friend. Each person draws on their own phone.')
+        throw new Error('You have already drawn your friend.')
 
       tx.set(doc(db, 'buckets', code, 'claims', key), { uid: user.uid, at: serverTimestamp() })
       tx.set(drawerRef, { key, shaker, at: serverTimestamp() })

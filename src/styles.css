@@ -653,6 +653,8 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing:
 /* leave room so the button never covers the last item on the page */
 .page:has(.draw-fab) { padding-bottom: 96px; }
 
+.once-note { margin: 0 0 18px; line-height: 1.5; text-align: left; }
+
 .mine-card h3 { margin: 0 0 12px; font-size: 1.15rem; }
 .mine-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .mine-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--paper); padding: 10px 12px; border-radius: 12px; }

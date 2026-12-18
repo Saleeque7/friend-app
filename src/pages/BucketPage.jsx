@@ -84,6 +84,12 @@ export default function BucketPage({ code, toast }) {
 
   async function startDraw() {
     if (!validShaker || busy) return
+    if (
+      !confirm(
+        `Are you ${validShaker}? You can draw only once.`
+      )
+    )
+      return
     setBusy(true)
     try {
       const result = await drawFriend(code, validShaker)
@@ -134,7 +140,7 @@ export default function BucketPage({ code, toast }) {
               <div className="big-emoji">✅</div>
               <h2>You’ve found your friend!</h2>
               <p className="muted">
-                Each person draws once, on their own phone. {waiting.length} still to draw.
+                {waiting.length} still to draw.
               </p>
             </div>
           ) : !ready ? (
@@ -157,6 +163,10 @@ export default function BucketPage({ code, toast }) {
                   <strong>{poolCount}</strong> name{poolCount !== 1 && 's'} left in the bucket
                 </p>
               </div>
+
+              <p className="note once-note">
+                ☝️ Pick your own name. You can draw only once.
+              </p>
 
               <label className="field-label" htmlFor="shaker">Who is shaking the bucket?</label>
               <div className="shaker-grid" id="shaker" role="radiogroup">
