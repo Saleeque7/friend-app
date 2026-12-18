@@ -1,0 +1,105 @@
+rules_version = '2';
+
+// Xmas Friend Finder — Firestore security rules
+//
+// Data layout
+//   buckets/{code}                 public bucket info (title, members, who has drawn, which names are taken)
+//   buckets/{code}/secrets/{hash}  doc id = SHA-256 of the bucket password. Never readable.
+//   buckets/{code}/owners/{uid}    devices that proved they know the password (organizers)
+//   buckets/{code}/draws/{id}      the actual pairs (shaker -> friend). Only organizers can read.
+//
+// Replace ADMIN_UID_HERE with the UID of your admin user
+// (Firebase console -> Authentication -> Users -> copy "User UID").
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.uid in ['ADMIN_UID_HERE']; }
+    function bucketPath(code) { return /databases/$(database)/documents/buckets/$(code); }
+    function isOwner(code) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/buckets/$(code)/owners/$(request.auth.uid));
+    }
+
+    function validBucket(d) {
+      return d.title is string && d.title.size() > 0 && d.title.size() <= 60
+        && d.members is list && d.members.size() <= 300
+        && d.drawnShakers is list && d.takenFriends is list;
+    }
+
+    // A participant drawing: exactly one new shaker and one new friend, both members, not the same person.
+    function isDrawUpdate() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let newS = after.drawnShakers.toSet().difference(before.drawnShakers.toSet());
+      let newF = after.takenFriends.toSet().difference(before.takenFriends.toSet());
+      return signedIn()
+        && after.diff(before).affectedKeys().hasOnly(['drawnShakers', 'takenFriends'])
+        && after.drawnShakers.size() == before.drawnShakers.size() + 1
+        && after.takenFriends.size() == before.takenFriends.size() + 1
+        && newS.size() == 1 && newF.size() == 1
+        && before.members.toSet().hasAll(newS)
+        && before.members.toSet().hasAll(newF)
+        && newS.intersection(newF).size() == 0;
+    }
+
+    // Super admin can do everything.
+    match /{document=**} {
+      allow read, write: if isAdmin();
+    }
+
+    match /buckets/{code} {
+      allow get: if true;          // anyone with the code can open the bucket
+      allow list: if false;        // nobody can browse all buckets (except admin, above)
+
+      allow create: if signedIn()
+        && code.matches('^[A-Z0-9]{6}$')
+        && request.resource.data.ownerUid == request.auth.uid
+        && validBucket(request.resource.data)
+        && request.resource.data.drawnShakers.size() == 0
+        && request.resource.data.takenFriends.size() == 0;
+
+      allow update: if (isOwner(code)
+                        && request.resource.data.ownerUid == resource.data.ownerUid
+                        && validBucket(request.resource.data))
+                    || isDrawUpdate();
+
+      allow delete: if isOwner(code);
+
+      match /secrets/{secret} {
+        // created together with the bucket, or by an organizer when changing the password
+        allow create: if signedIn()
+          && secret.matches('^[0-9a-f]{64}$')
+          && (isOwner(code)
+              || (!exists(bucketPath(code))
+                  && getAfter(bucketPath(code)).data.ownerUid == request.auth.uid));
+        allow list, delete: if isOwner(code);
+        // no get: the password hash can never be read
+      }
+
+      match /owners/{uid} {
+        allow get: if signedIn() && request.auth.uid == uid;
+        // "log in" to a bucket = prove you know the password hash
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['secret', 'at'])
+          && request.resource.data.secret is string
+          && request.resource.data.secret.matches('^[0-9a-f]{64}$')
+          && existsAfter(/databases/$(database)/documents/buckets/$(code)/secrets/$(request.resource.data.secret));
+        allow list: if isOwner(code);
+        allow delete: if isOwner(code) || (signedIn() && request.auth.uid == uid);
+      }
+
+      match /draws/{id} {
+        allow read, delete: if isOwner(code);
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['shaker', 'friend', 'at'])
+          && request.resource.data.shaker != request.resource.data.friend
+          && request.resource.data.shaker in getAfter(bucketPath(code)).data.drawnShakers
+          && !(request.resource.data.shaker in get(bucketPath(code)).data.drawnShakers)
+          && request.resource.data.friend in getAfter(bucketPath(code)).data.takenFriends
+          && !(request.resource.data.friend in get(bucketPath(code)).data.takenFriends);
+      }
+    }
+  }
+}

@@ -1,0 +1,462 @@
+import { useEffect, useState } from 'react'
+import PageHeader from '../components/PageHeader.jsx'
+import { navigate } from '../lib/router.js'
+import {
+  changePassword, deleteBucket, isOrganizer, lockBucket, resetDraws,
+  unlockBucket, updateBucket, watchBucket, watchDraws,
+} from '../lib/firebase.js'
+
+const lower = (s) => s.trim().toLowerCase()
+
+export default function Manage({ code, toast }) {
+  const [status, setStatus] = useState('checking') // checking | locked | open
+  useEffect(() => {
+    let alive = true
+    isOrganizer(code)
+      .then((ok) => alive && setStatus(ok ? 'open' : 'locked'))
+      .catch(() => alive && setStatus('locked'))
+    return () => { alive = false }
+  }, [code])
+
+  if (status === 'checking') {
+    return (
+      <main className="page">
+        <PageHeader eyebrow={`Bucket ${code}`} title="Checking access…" />
+        <div className="container page-body narrow">
+          <section className="card loading-card"><div className="spinner" /></section>
+        </div>
+      </main>
+    )
+  }
+  if (status === 'locked') return <Unlock code={code} onOpen={() => setStatus('open')} />
+  return <Dashboard code={code} toast={toast} onLock={() => setStatus('locked')} />
+}
+
+/* ---------------- unlock ---------------- */
+function Unlock({ code, onOpen }) {
+  const [password, setPassword] = useState('')
+  const [show, setShow] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [shake, setShake] = useState(false)
+
+  async function submit(e) {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await unlockBucket(code, password)
+      onOpen()
+    } catch (err) {
+      setError(err.message)
+      setShake(true)
+      setTimeout(() => setShake(false), 500)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="page">
+      <PageHeader back eyebrow={`🔐 Bucket ${code}`} title="Organizer access" subtitle="Enter the bucket password to manage it." />
+      <div className="container page-body">
+        <section className={`card login-card ${shake ? 'shake-x' : ''}`}>
+          <div className="login-icon">🔐</div>
+          <form onSubmit={submit} className="form">
+            <label>
+              <span>Bucket password</span>
+              <div className="pw">
+                <input
+                  type={show ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  required
+                  autoFocus
+                />
+                <button type="button" className="pw-toggle" onClick={() => setShow((s) => !s)}>
+                  {show ? '🙈' : '👁️'}
+                </button>
+              </div>
+            </label>
+            {error && <p className="error">{error}</p>}
+            <button className="btn btn-red btn-lg full" disabled={busy}>
+              {busy ? 'Checking…' : 'Unlock bucket'}
+            </button>
+            <a href={`#/b/${code}`} className="center muted small">Just want to find your friend? Go to the bucket →</a>
+          </form>
+        </section>
+      </div>
+    </main>
+  )
+}
+
+/* ---------------- dashboard ---------------- */
+function Dashboard({ code, toast, onLock }) {
+  const [tab, setTab] = useState('names')
+  const [bucket, setBucket] = useState(null)
+  const [pairs, setPairs] = useState([])
+  const [error, setError] = useState('')
+
+  useEffect(() => watchBucket(code, setBucket, (e) => setError(e.message)), [code])
+  useEffect(() => watchDraws(code, setPairs, () => {}), [code])
+  useEffect(() => {
+    if (bucket?.title) document.title = `${bucket.title} · Manage`
+  }, [bucket?.title])
+
+  async function lock() {
+    await lockBucket(code)
+    toast('🔒 Bucket locked on this device')
+    onLock()
+  }
+
+  if (!bucket) {
+    return (
+      <main className="page">
+        <PageHeader back eyebrow={`Bucket ${code}`} title={error ? 'Bucket not found' : 'Loading…'} />
+        <div className="container page-body narrow">
+          <section className="card loading-card">{error ? <p className="muted">{error}</p> : <div className="spinner" />}</section>
+        </div>
+      </main>
+    )
+  }
+
+  return (
+    <main className="page">
+      <PageHeader
+        align="left"
+        eyebrow={`Organizer · Bucket ${code}`}
+        title={bucket.title}
+        actions={
+          <>
+            <a href="#/" className="btn btn-outline sm">Home</a>
+            <a href={`#/b/${code}`} className="btn btn-white sm">Open draw</a>
+            <button className="btn btn-outline sm" onClick={lock}>Lock</button>
+          </>
+        }
+      />
+      <div className="container page-body">
+        <SharePanel code={code} toast={toast} />
+
+        <nav className="tabs" role="tablist">
+          <button className={tab === 'names' ? 'active' : ''} onClick={() => setTab('names')}>
+            🪣 Names <span className="pill">{bucket.members.length}</span>
+          </button>
+          <button className={tab === 'results' ? 'active' : ''} onClick={() => setTab('results')}>
+            🎁 Results <span className="pill">{pairs.length}</span>
+          </button>
+          <button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>
+            ⚙️ Settings
+          </button>
+        </nav>
+
+        {tab === 'names' && <NamesPanel code={code} bucket={bucket} pairs={pairs} toast={toast} />}
+        {tab === 'results' && <ResultsPanel code={code} bucket={bucket} pairs={pairs} toast={toast} />}
+        {tab === 'settings' && <SettingsPanel key={bucket.title} code={code} bucket={bucket} toast={toast} />}
+      </div>
+    </main>
+  )
+}
+
+function SharePanel({ code, toast }) {
+  const link = `${window.location.origin}${window.location.pathname}#/b/${code}`
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link)
+      toast('🔗 Link copied!')
+    } catch {
+      toast('Copy failed, select the link and copy it manually')
+    }
+  }
+  async function share() {
+    try {
+      await navigator.share({ title: 'Xmas Friend Finder', text: 'Find your Secret Friend! 🎁', url: link })
+    } catch {}
+  }
+  return (
+    <section className="card share-card">
+      <div className="share-code">
+        <small>Bucket code</small>
+        <strong>{code}</strong>
+      </div>
+      <div className="share-link">
+        <small>Share this link with your group</small>
+        <div className="share-row">
+          <input readOnly value={link} onFocus={(e) => e.target.select()} aria-label="Bucket link" />
+          <button className="btn btn-red" onClick={copy}>Copy</button>
+          {typeof navigator.share === 'function' && (
+            <button className="btn btn-ghost" onClick={share}>Share</button>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function NamesPanel({ code, bucket, pairs, toast }) {
+  const { members } = bucket
+  const [input, setInput] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const drawStarted = bucket.drawnShakers.length > 0
+  const friendOf = new Map(pairs.map((p) => [lower(p.friend), p.shaker]))
+
+  async function save(next) {
+    setBusy(true)
+    try {
+      await updateBucket(code, { members: next })
+      return true
+    } catch (e) {
+      toast(e.message)
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addNames(e) {
+    e?.preventDefault()
+    const names = input.split(/[\n,]+/).map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean)
+    if (!names.length) return
+    const existing = new Set(members.map(lower))
+    const added = []
+    const dupes = []
+    for (const n of names) {
+      if (n.length > 60) dupes.push(n.slice(0, 20) + '… (too long)')
+      else if (existing.has(lower(n))) dupes.push(n)
+      else {
+        existing.add(lower(n))
+        added.push(n)
+      }
+    }
+    setError(dupes.length ? `Skipped: ${dupes.join(', ')}` : '')
+    if (!added.length) return
+    if (await save([...members, ...added])) {
+      setInput('')
+      toast(`🎄 Added ${added.length} name${added.length > 1 ? 's' : ''}`)
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Names in the bucket</h2>
+        <p className="muted">Add everyone taking part. Separate several names with commas or new lines.</p>
+      </div>
+
+      <form className="add-row" onSubmit={addNames}>
+        <textarea
+          rows={1}
+          value={input}
+          placeholder="e.g. Anna, Rahul, Maria"
+          disabled={drawStarted || busy}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) addNames(e)
+          }}
+        />
+        <button className="btn btn-red" disabled={drawStarted || busy || !input.trim()}>+ Add</button>
+      </form>
+      {error && <p className="error">{error}</p>}
+      {drawStarted && (
+        <p className="note">🔒 The draw has started, so names are locked. Reset the draw (Results tab) to edit them.</p>
+      )}
+
+      {members.length === 0 ? (
+        <div className="empty">
+          <div className="empty-bucket">🪣</div>
+          <p>The bucket is empty. Add some names to begin!</p>
+        </div>
+      ) : (
+        <ul className="chips">
+          {members.map((m) => {
+            const by = friendOf.get(lower(m))
+            return (
+              <li key={m} className={`chip ${by ? 'taken' : ''}`}>
+                <span className="avatar">{m[0]?.toUpperCase()}</span>
+                <span className="chip-name">{m}</span>
+                {by && <span className="tag">🎁 friend of {by}</span>}
+                {!drawStarted && (
+                  <button
+                    className="x"
+                    aria-label={`Remove ${m}`}
+                    disabled={busy}
+                    onClick={() => save(members.filter((x) => x !== m))}
+                  >
+                    ×
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {members.length === 1 && <p className="note">Add at least 2 names to open the draw.</p>}
+    </section>
+  )
+}
+
+function ResultsPanel({ code, bucket, pairs, toast }) {
+  const [show, setShow] = useState(false)
+
+  async function reset() {
+    if (!confirm('Reset all draws? Every name goes back into the bucket.')) return
+    try {
+      await resetDraws(code)
+      toast('🔄 Draw reset, bucket refilled')
+    } catch (e) {
+      toast(e.message)
+    }
+  }
+
+  async function remove() {
+    if (!confirm(`Delete the bucket "${bucket.title}" forever? This cannot be undone.`)) return
+    try {
+      await deleteBucket(code)
+      toast('🗑️ Bucket deleted')
+      navigate('/')
+    } catch (e) {
+      toast(e.message)
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head row">
+        <div>
+          <h2>Matched friends</h2>
+          <p className="muted">{bucket.drawnShakers.length} of {bucket.members.length} people have drawn</p>
+        </div>
+        {pairs.length > 0 && (
+          <button className="btn btn-ghost sm" onClick={() => setShow((s) => !s)}>
+            {show ? '🙈 Hide' : '👀 Show'}
+          </button>
+        )}
+      </div>
+
+      {pairs.length === 0 ? (
+        <div className="empty">
+          <div className="empty-bucket">🎁</div>
+          <p>No one has drawn yet.</p>
+        </div>
+      ) : (
+        <ul className="pairs">
+          {pairs.map((p) => (
+            <li key={p.id} className="pair">
+              <span className="who">
+                <span className="avatar">{p.shaker[0]?.toUpperCase()}</span>
+                {p.shaker}
+              </span>
+              <span className="arrow">➜</span>
+              <span className={`friend ${show ? '' : 'blur'}`}>🎁 {show ? p.friend : '••••••'}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="card-foot">
+        <button className="btn btn-ghost" onClick={reset} disabled={!bucket.drawnShakers.length}>🔄 Reset draw</button>
+        <button className="btn btn-ghost danger" onClick={remove}>🗑️ Delete bucket</button>
+      </div>
+    </section>
+  )
+}
+
+function SettingsPanel({ code, bucket, toast }) {
+  const pick = (b) => ({
+    title: b.title, tagline: b.tagline || '', eventDate: b.eventDate || '', budget: b.budget || '', note: b.note || '',
+  })
+  const [form, setForm] = useState(() => pick(bucket))
+  const [busy, setBusy] = useState(false)
+  const [pw, setPw] = useState({ next: '', confirm: '' })
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const dirty = JSON.stringify(form) !== JSON.stringify(pick(bucket))
+
+  async function save(e) {
+    e.preventDefault()
+    if (!form.title.trim()) return toast('Title can’t be empty')
+    setBusy(true)
+    try {
+      await updateBucket(code, { ...form, title: form.title.trim() })
+      toast('✅ Settings saved')
+    } catch (err) {
+      toast(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function savePassword(e) {
+    e.preventDefault()
+    if (pw.next !== pw.confirm) return toast('Passwords do not match')
+    try {
+      await changePassword(code, pw.next)
+      setPw({ next: '', confirm: '' })
+      toast('🔐 Password changed')
+    } catch (err) {
+      toast(err.message)
+    }
+  }
+
+  return (
+    <>
+      <section className="card">
+        <div className="card-head">
+          <h2>Event settings</h2>
+          <p className="muted">Shown to everyone who opens this bucket.</p>
+        </div>
+        <form className="form" onSubmit={save}>
+          <label>
+            <span>Bucket title</span>
+            <input value={form.title} onChange={set('title')} maxLength={60} />
+          </label>
+          <label>
+            <span>Tagline</span>
+            <textarea rows={2} value={form.tagline} onChange={set('tagline')} maxLength={180} />
+          </label>
+          <div className="form-row">
+            <label>
+              <span>Gift exchange date</span>
+              <input type="date" value={form.eventDate} onChange={set('eventDate')} />
+            </label>
+            <label>
+              <span>Gift budget</span>
+              <input value={form.budget} onChange={set('budget')} placeholder="e.g. ₹500" maxLength={40} />
+            </label>
+          </div>
+          <label>
+            <span>Note for participants</span>
+            <textarea rows={3} value={form.note} onChange={set('note')} maxLength={400} placeholder="e.g. Bring your gift wrapped to the party at 6 PM!" />
+          </label>
+          <div className="card-foot">
+            <button className="btn btn-red btn-lg" disabled={!dirty || busy}>{busy ? 'Saving…' : 'Save settings'}</button>
+            <button type="button" className="btn btn-ghost" disabled={!dirty} onClick={() => setForm(pick(bucket))}>Discard</button>
+          </div>
+        </form>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>Change password</h2>
+          <p className="muted">Devices that are already unlocked stay unlocked.</p>
+        </div>
+        <form className="form" onSubmit={savePassword}>
+          <div className="form-row">
+            <label>
+              <span>New password</span>
+              <input type="password" minLength={4} value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} autoComplete="new-password" required />
+            </label>
+            <label>
+              <span>Confirm new password</span>
+              <input type="password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} autoComplete="new-password" required />
+            </label>
+          </div>
+          <div className="card-foot">
+            <button className="btn btn-red">Change password</button>
+          </div>
+        </form>
+      </section>
+    </>
+  )
+}
