@@ -26,6 +26,42 @@ const db = app ? getFirestore(app) : null
 const lower = (s) => s.trim().toLowerCase()
 const bucketRef = (code) => doc(db, 'buckets', code)
 const secretFor = (code, password) => sha256(`xff:${code}:${password}`)
+/** Document id of the sealed slip that holds `name`'s secret friend. */
+const slipKey = (code, name) => sha256(`xff-slip:${code}:${lower(name)}`)
+const sub = (code, name) => collection(db, 'buckets', code, name)
+
+/** Commit many writes in batches of 400 (Firestore allows 500). `last` goes in the final batch. */
+async function commitChunks(ops, last = []) {
+  const chunks = []
+  for (let i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400))
+  if (!chunks.length || chunks[chunks.length - 1].length + last.length > 450) chunks.push([])
+  chunks[chunks.length - 1].push(...last)
+  for (const chunk of chunks) {
+    const batch = writeBatch(db)
+    chunk.forEach((op) => op(batch))
+    await batch.commit()
+  }
+}
+
+function shuffle(list) {
+  const a = [...list]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1)
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
+}
+
+/** Randomly pair every shaker with a friend from `friends`, never themselves. */
+function derange(shakers, friends) {
+  if (shakers.length !== friends.length) throw new Error('Names and slips do not match. Please reset the draw.')
+  if (!shakers.length) return []
+  for (let attempt = 0; attempt < 5000; attempt++) {
+    const f = shuffle(friends)
+    if (shakers.every((s, i) => lower(s) !== lower(f[i]))) return shakers.map((s, i) => [s, f[i]])
+  }
+  throw new Error('Could not pair the remaining names. Please reset the draw.')
+}
 
 function friendly(err) {
   const c = err?.code || ''
@@ -71,7 +107,6 @@ export async function ensureUser() {
 
 /* ---------------- device memory ---------------- */
 const MY_BUCKETS = 'xff-my-buckets'
-const MY_DRAWS = 'xff-my-draws'
 const read = (k, d) => {
   try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d }
 }
@@ -82,12 +117,6 @@ export function rememberBucket(code, title) {
 }
 export function forgetBucket(code) {
   localStorage.setItem(MY_BUCKETS, JSON.stringify(myBuckets().filter((b) => b.code !== code)))
-}
-export const myDraws = (code) => read(MY_DRAWS, {})[code] || []
-export function rememberDraw(code, pair) {
-  const all = read(MY_DRAWS, {})
-  all[code] = [...(all[code] || []).filter((p) => p.shaker !== pair.shaker), pair]
-  localStorage.setItem(MY_DRAWS, JSON.stringify(all))
 }
 
 /* ---------------- public ---------------- */
@@ -110,7 +139,8 @@ export async function createBucket(title, password) {
       note: '',
       members: [],
       drawnShakers: [],
-      takenFriends: [],
+      takenFriends: [], // legacy, no longer used
+      sealed: false,
       ownerUid: user.uid,
       createdAt: serverTimestamp(),
     })
@@ -141,47 +171,53 @@ export function watchBucket(code, onData, onError) {
 }
 
 /**
- * Draw a friend for `shaker` inside a transaction so two people drawing at
- * the same moment can never get the same name.
+ * How secrecy works:
+ *  - The organizer's device pre-draws everyone (sealBucket) and stores each
+ *    pair in buckets/{code}/slips/{key}. Slips are readable only by the
+ *    organizer, and by the one device that claimed that name.
+ *  - A participant "draws" by claiming their name: claims/{key} binds the slip
+ *    to their device, drawers/{uid} records that this device has drawn
+ *    (one draw per device), and their name is added to drawnShakers.
+ *  - The public bucket only shows WHO has drawn, never which friends are taken.
  */
 export async function drawFriend(code, shaker) {
-  await ensureUser()
+  const user = await ensureUser()
+  const key = slipKey(code, shaker)
+  const drawerRef = doc(db, 'buckets', code, 'drawers', user.uid)
   try {
-    return await runTransaction(db, async (tx) => {
+    await runTransaction(db, async (tx) => {
       const snap = await tx.get(bucketRef(code))
       if (!snap.exists()) throw new Error('Bucket not found')
       const b = snap.data()
-      const drawn = new Set(b.drawnShakers.map(lower))
-      const taken = new Set(b.takenFriends.map(lower))
+      if (!b.sealed) throw new Error('The organizer hasn’t opened the draw yet')
       if (!b.members.includes(shaker)) throw new Error('Name is not in this bucket')
-      if (drawn.has(lower(shaker))) throw new Error(`${shaker} has already found a friend`)
+      if (b.drawnShakers.some((d) => lower(d) === lower(shaker)))
+        throw new Error(`${shaker} has already found a friend`)
+      if ((await tx.get(drawerRef)).exists())
+        throw new Error('This device has already drawn a friend. Each person draws on their own phone.')
 
-      const pool = b.members.filter((m) => !taken.has(lower(m)))
-      let candidates = pool.filter((m) => lower(m) !== lower(shaker))
-      if (!candidates.length) throw new Error(`No names left for ${shaker}`)
-
-      // never leave the last person with only their own name
-      const others = b.members.filter((m) => !drawn.has(lower(m)) && lower(m) !== lower(shaker))
-      if (others.length === 1 && pool.length === 2) {
-        const forced = candidates.find((m) => lower(m) === lower(others[0]))
-        if (forced) candidates = [forced]
-      }
-      const friend = candidates[randomIndex(candidates.length)]
-
-      tx.update(bucketRef(code), {
-        drawnShakers: [...b.drawnShakers, shaker],
-        // sorted so the order never reveals who picked whom
-        takenFriends: [...b.takenFriends, friend].sort((a, c) => a.localeCompare(c)),
-      })
-      tx.set(doc(collection(db, 'buckets', code, 'draws')), {
-        shaker,
-        friend,
-        at: serverTimestamp(),
-      })
-      return { shaker, friend }
+      tx.set(doc(db, 'buckets', code, 'claims', key), { uid: user.uid, at: serverTimestamp() })
+      tx.set(drawerRef, { key, shaker, at: serverTimestamp() })
+      tx.update(bucketRef(code), { drawnShakers: [...b.drawnShakers, shaker] })
     })
+    const slip = await getDoc(doc(db, 'buckets', code, 'slips', key))
+    return { shaker, friend: slip.data().friend }
   } catch (e) {
     throw friendly(e)
+  }
+}
+
+/** The friend this device drew in this bucket, or null. */
+export async function myDraw(code) {
+  if (!configured) return null
+  const user = await ensureUser()
+  try {
+    const d = await getDoc(doc(db, 'buckets', code, 'drawers', user.uid))
+    if (!d.exists()) return null
+    const slip = await getDoc(doc(db, 'buckets', code, 'slips', d.data().key))
+    return slip.exists() ? { shaker: slip.data().shaker, friend: slip.data().friend } : null
+  } catch {
+    return null
   }
 }
 
@@ -216,18 +252,60 @@ export async function lockBucket(code) {
   await deleteDoc(doc(db, 'buckets', code, 'owners', user.uid)).catch(() => {})
 }
 
-/** Live list of pairs (organizer only). */
-export function watchDraws(code, onData, onError) {
+/** Live list of every sealed pair (organizer only). */
+export function watchPairs(code, onData, onError) {
   return onSnapshot(
-    collection(db, 'buckets', code, 'draws'),
-    (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      list.sort((a, b) => (a.at?.toMillis?.() ?? 0) - (b.at?.toMillis?.() ?? 0))
-      onData(list)
-    },
+    sub(code, 'slips'),
+    (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
     (e) => onError(friendly(e))
   )
 }
+
+/**
+ * Organizer only: pre-draw a secret friend for everyone who hasn't drawn yet.
+ * Pairs of people who already drew are kept (including ones from the old
+ * draw system, read from the legacy `draws` collection).
+ * Pass `nextMembers` to change the name list and reseal in one go.
+ */
+export async function sealBucket(code, nextMembers) {
+  try {
+    const snap = await getDoc(bucketRef(code))
+    if (!snap.exists()) throw new Error('Bucket not found')
+    const b = snap.data()
+    const members = nextMembers ?? b.members
+    const drawn = new Set(b.drawnShakers.map(lower))
+
+    // pairs that are already fixed because that person has drawn
+    const fixed = new Map()
+    if (drawn.size) {
+      const [slips, legacy] = await Promise.all([getDocs(sub(code, 'slips')), getDocs(sub(code, 'draws'))])
+      legacy.forEach((d) => fixed.set(lower(d.data().shaker), d.data().friend))
+      slips.forEach((d) => drawn.has(lower(d.data().shaker)) && fixed.set(lower(d.data().shaker), d.data().friend))
+      for (const s of drawn) if (!fixed.has(s)) throw new Error('Some draws are missing. Please reset the draw.')
+    }
+
+    const taken = new Set([...fixed.values()].map(lower))
+    const shakers = members.filter((m) => !drawn.has(lower(m)))
+    const pool = members.filter((m) => !taken.has(lower(m)))
+    const pairs = members.length >= 2 ? derange(shakers, pool) : []
+    for (const m of members) if (fixed.has(lower(m))) pairs.push([m, fixed.get(lower(m))])
+
+    const keep = new Set(pairs.map(([s]) => slipKey(code, s)))
+    const old = await getDocs(sub(code, 'slips'))
+    const ops = []
+    old.forEach((d) => !keep.has(d.id) && ops.push((batch) => batch.delete(d.ref)))
+    for (const [shaker, friend] of pairs)
+      ops.push((batch) => batch.set(doc(db, 'buckets', code, 'slips', slipKey(code, shaker)), { shaker, friend }))
+    await commitChunks(ops, [
+      (batch) => batch.update(bucketRef(code), { members, takenFriends: [], sealed: members.length >= 2 }),
+    ])
+  } catch (e) {
+    throw friendly(e)
+  }
+}
+
+/** Change the name list (only before anyone draws) and reshuffle. */
+export const saveMembers = (code, members) => sealBucket(code, members)
 
 export async function updateBucket(code, fields) {
   try {
@@ -240,14 +318,16 @@ export async function updateBucket(code, fields) {
 
 export async function resetDraws(code) {
   try {
-    const draws = await getDocs(collection(db, 'buckets', code, 'draws'))
-    const batch = writeBatch(db)
-    draws.forEach((d) => batch.delete(d.ref))
-    batch.update(bucketRef(code), { drawnShakers: [], takenFriends: [] })
-    await batch.commit()
+    const ops = []
+    for (const name of ['draws', 'claims', 'drawers']) {
+      const snap = await getDocs(sub(code, name))
+      snap.forEach((d) => ops.push((batch) => batch.delete(d.ref)))
+    }
+    await commitChunks(ops, [(batch) => batch.update(bucketRef(code), { drawnShakers: [], takenFriends: [] })])
   } catch (e) {
     throw friendly(e)
   }
+  await sealBucket(code) // fresh random pairs
 }
 
 export async function changePassword(code, newPassword) {
@@ -264,13 +344,17 @@ export async function changePassword(code, newPassword) {
 }
 
 async function deleteBucketDocs(code) {
-  const batch = writeBatch(db)
-  for (const sub of ['draws', 'secrets', 'owners']) {
-    const snap = await getDocs(collection(db, 'buckets', code, sub))
-    snap.forEach((d) => batch.delete(d.ref))
+  const ops = []
+  for (const name of ['draws', 'slips', 'claims', 'drawers', 'secrets']) {
+    const snap = await getDocs(sub(code, name))
+    snap.forEach((d) => ops.push((batch) => batch.delete(d.ref)))
   }
-  batch.delete(bucketRef(code))
-  await batch.commit()
+  // owners + bucket last, so the organizer keeps permission until the end
+  const owners = await getDocs(sub(code, 'owners'))
+  const last = []
+  owners.forEach((d) => last.push((batch) => batch.delete(d.ref)))
+  last.push((batch) => batch.delete(bucketRef(code)))
+  await commitChunks(ops, last)
 }
 
 export async function deleteBucket(code) {

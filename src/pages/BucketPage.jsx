@@ -2,9 +2,25 @@ import { useEffect, useState } from 'react'
 import DrawStage from '../components/DrawStage.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import BucketArt from '../components/BucketArt.jsx'
-import { drawFriend, myDraws, rememberDraw, watchBucket } from '../lib/firebase.js'
+import { drawFriend, myDraw, watchBucket } from '../lib/firebase.js'
 
 const lower = (s) => s.toLowerCase()
+
+/**
+ * This device's own draw in the bucket. `checked` stays false until the server
+ * has answered, so the page never flashes the draw screen before switching.
+ */
+function useMyDraw(code) {
+  const [state, setState] = useState({ code, checked: false, mine: null })
+  useEffect(() => {
+    let alive = true
+    myDraw(code).then((mine) => alive && setState({ code, checked: true, mine }))
+    return () => { alive = false }
+  }, [code])
+  const current = state.code === code ? state : { code, checked: false, mine: null }
+  const setMine = (mine) => setState({ code, checked: true, mine })
+  return [current.mine, setMine, current.checked]
+}
 
 export default function BucketPage({ code, toast }) {
   const [bucket, setBucket] = useState(null)
@@ -12,8 +28,8 @@ export default function BucketPage({ code, toast }) {
   const [shaker, setShaker] = useState('')
   const [busy, setBusy] = useState(false)
   const [drawing, setDrawing] = useState(null)
-  const [mine, setMine] = useState(() => myDraws(code))
-  const [peek, setPeek] = useState({})
+  const [mine, setMine, checked] = useMyDraw(code)
+  const [peek, setPeek] = useState(false)
 
   useEffect(
     () =>
@@ -48,7 +64,7 @@ export default function BucketPage({ code, toast }) {
     )
   }
 
-  if (!bucket) {
+  if (!bucket || !checked) {
     return (
       <main className="page">
         <PageHeader back eyebrow={`Code ${code}`} title="Opening bucket…" />
@@ -61,8 +77,8 @@ export default function BucketPage({ code, toast }) {
 
   const drawn = new Set(bucket.drawnShakers.map(lower))
   const waiting = bucket.members.filter((m) => !drawn.has(lower(m)))
-  const poolCount = bucket.members.length - bucket.takenFriends.length
-  const ready = bucket.members.length >= 2
+  const poolCount = bucket.members.length - bucket.drawnShakers.length
+  const ready = bucket.members.length >= 2 && bucket.sealed
   const allDone = ready && waiting.length === 0
   const validShaker = waiting.includes(shaker) ? shaker : ''
 
@@ -80,8 +96,8 @@ export default function BucketPage({ code, toast }) {
   }
 
   function finishDraw() {
-    rememberDraw(code, drawing)
-    setMine(myDraws(code))
+    setMine(drawing)
+    setPeek(false)
     setDrawing(null)
     setShaker('')
   }
@@ -97,24 +113,31 @@ export default function BucketPage({ code, toast }) {
       <PageHeader back eyebrow={`🎁 Bucket ${code}`} title={bucket.title} subtitle={bucket.tagline} />
 
       <div className="container page-body narrow">
-        {mine.length > 0 && (
+        {mine && (
           <section className="card mine-card">
-            <h3>Found on this device</h3>
+            <h3>Your Secret Friend</h3>
             <ul className="mine-list">
-              {mine.map((p) => (
-                <li key={p.shaker}>
-                  <span><strong>{p.shaker}</strong>’s friend</span>
-                  <button className="btn btn-ghost sm" onClick={() => setPeek((s) => ({ ...s, [p.shaker]: !s[p.shaker] }))}>
-                    {peek[p.shaker] ? `🎁 ${p.friend}` : '👀 Tap to see'}
-                  </button>
-                </li>
-              ))}
+              <li>
+                <span><strong>{mine.shaker}</strong>’s friend</span>
+                <button className="btn btn-ghost sm" onClick={() => setPeek((s) => !s)}>
+                  {peek ? `🎁 ${mine.friend}` : '👀 Tap to see'}
+                </button>
+              </li>
             </ul>
+            <p className="muted small">Keep it secret! 🤫</p>
           </section>
         )}
 
         <section className="card draw-card">
-          {!ready ? (
+          {mine && !allDone ? (
+            <div className="all-done">
+              <div className="big-emoji">✅</div>
+              <h2>You’ve found your friend!</h2>
+              <p className="muted">
+                Each person draws once, on their own phone. {waiting.length} still to draw.
+              </p>
+            </div>
+          ) : !ready ? (
             <div className="all-done">
               <div className="big-emoji">⏳</div>
               <h2>The bucket isn’t ready yet</h2>

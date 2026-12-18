@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import PageHeader from '../components/PageHeader.jsx'
 import { navigate } from '../lib/router.js'
 import {
-  changePassword, deleteBucket, isOrganizer, lockBucket, resetDraws,
-  unlockBucket, updateBucket, watchBucket, watchDraws,
+  changePassword, deleteBucket, isOrganizer, lockBucket, resetDraws, saveMembers, sealBucket,
+  unlockBucket, updateBucket, watchBucket, watchPairs,
 } from '../lib/firebase.js'
 
 const lower = (s) => s.trim().toLowerCase()
@@ -96,11 +96,28 @@ function Unlock({ code, onOpen }) {
 function Dashboard({ code, toast, onLock }) {
   const [tab, setTab] = useState('names')
   const [bucket, setBucket] = useState(null)
-  const [pairs, setPairs] = useState([])
+  const [slips, setSlips] = useState([])
   const [error, setError] = useState('')
+  const sealing = useRef(false)
 
   useEffect(() => watchBucket(code, setBucket, (e) => setError(e.message)), [code])
-  useEffect(() => watchDraws(code, setPairs, () => {}), [code])
+  useEffect(() => watchPairs(code, setSlips, () => {}), [code])
+
+  // Buckets from before sealed draws (or never sealed): pre-draw them now.
+  const needsSeal = bucket && !bucket.sealed && bucket.members.length >= 2
+  useEffect(() => {
+    if (!needsSeal || sealing.current) return
+    sealing.current = true
+    sealBucket(code)
+      .catch((e) => toast(e.message))
+      .finally(() => { sealing.current = false })
+  }, [needsSeal, code, toast])
+
+  // only pairs of people who have actually drawn, in the order they drew
+  const order = new Map((bucket?.drawnShakers ?? []).map((s, i) => [s.toLowerCase(), i]))
+  const pairs = slips
+    .filter((p) => order.has(lower(p.shaker)))
+    .sort((a, b) => order.get(lower(a.shaker)) - order.get(lower(b.shaker)))
   useEffect(() => {
     if (bucket?.title) document.title = `${bucket.title} · Manage`
   }, [bucket?.title])
@@ -131,7 +148,6 @@ function Dashboard({ code, toast, onLock }) {
         actions={
           <>
             <a href="#/" className="btn btn-outline sm">Home</a>
-            <a href={`#/b/${code}`} className="btn btn-white sm">Open draw</a>
             <button className="btn btn-outline sm" onClick={lock}>Lock</button>
           </>
         }
@@ -151,16 +167,49 @@ function Dashboard({ code, toast, onLock }) {
           </button>
         </nav>
 
-        {tab === 'names' && <NamesPanel code={code} bucket={bucket} pairs={pairs} toast={toast} />}
+        {tab === 'names' && <NamesPanel code={code} bucket={bucket} toast={toast} />}
         {tab === 'results' && <ResultsPanel code={code} bucket={bucket} pairs={pairs} toast={toast} />}
         {tab === 'settings' && <SettingsPanel key={bucket.title} code={code} bucket={bucket} toast={toast} />}
       </div>
+      {bucket.members.length >= 2 && <DrawFab code={code} />}
     </main>
   )
 }
 
+/** Floating "Open draw" button, bottom-right. Hides while the page is scrolling. */
+function DrawFab({ code }) {
+  const [scrolling, setScrolling] = useState(false)
+  useEffect(() => {
+    let timer
+    const onScroll = () => {
+      setScrolling(true)
+      clearTimeout(timer)
+      timer = setTimeout(() => setScrolling(false), 400)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      clearTimeout(timer)
+    }
+  }, [])
+  return (
+    <a
+      href={`#/b/${code}`}
+      className={`draw-fab ${scrolling ? 'hidden' : ''}`}
+      aria-label="Open the draw"
+      tabIndex={scrolling ? -1 : 0}
+    >
+      <span className="draw-fab-icon">🎄</span>
+      <span>Open draw</span>
+      <span className="draw-fab-arrow" aria-hidden="true">→</span>
+    </a>
+  )
+}
+
+const bucketLink = (code) => `${window.location.origin}${window.location.pathname}#/b/${code}`
+
 function SharePanel({ code, toast }) {
-  const link = `${window.location.origin}${window.location.pathname}#/b/${code}`
+  const link = bucketLink(code)
   async function copy() {
     try {
       await navigator.clipboard.writeText(link)
@@ -194,18 +243,20 @@ function SharePanel({ code, toast }) {
   )
 }
 
-function NamesPanel({ code, bucket, pairs, toast }) {
+function NamesPanel({ code, bucket, toast }) {
   const { members } = bucket
   const [input, setInput] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const drawStarted = bucket.drawnShakers.length > 0
-  const friendOf = new Map(pairs.map((p) => [lower(p.friend), p.shaker]))
+  const hasDrawn = new Set(bucket.drawnShakers.map(lower))
+
+  const inputRef = useRef(null)
 
   async function save(next) {
     setBusy(true)
     try {
-      await updateBucket(code, { members: next })
+      await saveMembers(code, next)
       return true
     } catch (e) {
       toast(e.message)
@@ -217,6 +268,7 @@ function NamesPanel({ code, bucket, pairs, toast }) {
 
   async function addNames(e) {
     e?.preventDefault()
+    if (busy) return
     const names = input.split(/[\n,]+/).map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean)
     if (!names.length) return
     const existing = new Set(members.map(lower))
@@ -234,7 +286,12 @@ function NamesPanel({ code, bucket, pairs, toast }) {
     if (!added.length) return
     if (await save([...members, ...added])) {
       setInput('')
-      toast(`🎄 Added ${added.length} name${added.length > 1 ? 's' : ''}`)
+      inputRef.current?.focus() // ready for the next name
+      const total = members.length + added.length
+      toast(
+        `🎄 Added ${added.length} name${added.length > 1 ? 's' : ''}` +
+          (total >= 2 ? '. Next: share the link with your group!' : '. Add at least one more.')
+      )
     }
   }
 
@@ -247,10 +304,12 @@ function NamesPanel({ code, bucket, pairs, toast }) {
 
       <form className="add-row" onSubmit={addNames}>
         <textarea
+          id="add-names"
           rows={1}
           value={input}
           placeholder="e.g. Anna, Rahul, Maria"
-          disabled={drawStarted || busy}
+          ref={inputRef}
+          disabled={drawStarted}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) addNames(e)
@@ -271,12 +330,12 @@ function NamesPanel({ code, bucket, pairs, toast }) {
       ) : (
         <ul className="chips">
           {members.map((m) => {
-            const by = friendOf.get(lower(m))
+            const drew = hasDrawn.has(lower(m))
             return (
-              <li key={m} className={`chip ${by ? 'taken' : ''}`}>
+              <li key={m} className={`chip ${drew ? 'taken' : ''}`}>
                 <span className="avatar">{m[0]?.toUpperCase()}</span>
                 <span className="chip-name">{m}</span>
-                {by && <span className="tag">🎁 friend of {by}</span>}
+                {drew && <span className="tag">✓ has drawn</span>}
                 {!drawStarted && (
                   <button
                     className="x"
@@ -301,7 +360,7 @@ function ResultsPanel({ code, bucket, pairs, toast }) {
   const [show, setShow] = useState(false)
 
   async function reset() {
-    if (!confirm('Reset all draws? Every name goes back into the bucket.')) return
+    if (!confirm('Reset all draws? Every name goes back into the bucket and everyone draws again.')) return
     try {
       await resetDraws(code)
       toast('🔄 Draw reset, bucket refilled')

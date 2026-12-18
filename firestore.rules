@@ -3,10 +3,14 @@ rules_version = '2';
 // Xmas Friend Finder — Firestore security rules
 //
 // Data layout
-//   buckets/{code}                 public bucket info (title, members, who has drawn, which names are taken)
+//   buckets/{code}                 public bucket info (title, members, who has drawn). Never who got whom.
 //   buckets/{code}/secrets/{hash}  doc id = SHA-256 of the bucket password. Never readable.
 //   buckets/{code}/owners/{uid}    devices that proved they know the password (organizers)
-//   buckets/{code}/draws/{id}      the actual pairs (shaker -> friend). Only organizers can read.
+//   buckets/{code}/slips/{key}     pre-drawn pairs {shaker, friend}, written by the organizer.
+//                                  Readable by organizers, and by the one device that claimed it.
+//   buckets/{code}/claims/{key}    binds a slip to the device that drew it {uid}
+//   buckets/{code}/drawers/{uid}   one per device: a device can draw only once per bucket
+//   buckets/{code}/draws/{id}      legacy pairs from the old draw system. Only organizers can read.
 //
 // isAdmin() below holds the UID of the admin user
 // (Firebase console -> Authentication -> Users -> "User UID").
@@ -28,20 +32,26 @@ service cloud.firestore {
         && d.drawnShakers is list && d.takenFriends is list;
     }
 
-    // A participant drawing: exactly one new shaker and one new friend, both members, not the same person.
-    function isDrawUpdate() {
+    function docPath(code, sub, id) {
+      return /databases/$(database)/documents/buckets/$(code)/$(sub)/$(id);
+    }
+
+    // A participant drawing: adds exactly one name to drawnShakers, and in the same
+    // write this device (which has never drawn here before) claims that name's slip.
+    function isDrawUpdate(code) {
       let before = resource.data;
       let after = request.resource.data;
       let newS = after.drawnShakers.toSet().difference(before.drawnShakers.toSet());
-      let newF = after.takenFriends.toSet().difference(before.takenFriends.toSet());
+      let drawer = docPath(code, 'drawers', request.auth.uid);
       return signedIn()
-        && after.diff(before).affectedKeys().hasOnly(['drawnShakers', 'takenFriends'])
+        && before.get('sealed', false) == true
+        && after.diff(before).affectedKeys().hasOnly(['drawnShakers'])
         && after.drawnShakers.size() == before.drawnShakers.size() + 1
-        && after.takenFriends.size() == before.takenFriends.size() + 1
-        && newS.size() == 1 && newF.size() == 1
+        && newS.size() == 1
         && before.members.toSet().hasAll(newS)
-        && before.members.toSet().hasAll(newF)
-        && newS.intersection(newF).size() == 0;
+        && !exists(drawer)
+        && existsAfter(drawer)
+        && newS.hasAll([get(docPath(code, 'slips', getAfter(drawer).data.key)).data.shaker]);
     }
 
     // Super admin can do everything.
@@ -68,7 +78,7 @@ service cloud.firestore {
       allow update: if (isOwner(code)
                         && request.resource.data.ownerUid == resource.data.ownerUid
                         && validBucket(request.resource.data))
-                    || isDrawUpdate();
+                    || isDrawUpdate(code);
 
       allow delete: if isOwner(code);
 
@@ -95,15 +105,40 @@ service cloud.firestore {
         allow delete: if isOwner(code) || (signedIn() && request.auth.uid == uid);
       }
 
+      // legacy pairs (old draw system)
       match /draws/{id} {
         allow read, delete: if isOwner(code);
+      }
+
+      // the secret pairs: organizer, or the single device that claimed this slip
+      match /slips/{key} {
+        allow read, write: if isOwner(code);
+        allow get: if signedIn()
+          && exists(docPath(code, 'claims', key))
+          && get(docPath(code, 'claims', key)).data.uid == request.auth.uid;
+      }
+
+      // never readable by participants, so nobody can see who claimed what
+      match /claims/{key} {
+        allow list, delete: if isOwner(code);
         allow create: if signedIn()
-          && request.resource.data.keys().hasOnly(['shaker', 'friend', 'at'])
-          && request.resource.data.shaker != request.resource.data.friend
+          && request.resource.data.keys().hasOnly(['uid', 'at'])
+          && request.resource.data.uid == request.auth.uid
+          && !exists(docPath(code, 'drawers', request.auth.uid))
+          && getAfter(docPath(code, 'drawers', request.auth.uid)).data.key == key;
+      }
+
+      // one draw per device
+      match /drawers/{uid} {
+        allow get: if signedIn() && request.auth.uid == uid;
+        allow list, delete: if isOwner(code);
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['key', 'shaker', 'at'])
+          && request.resource.data.key is string
+          && existsAfter(docPath(code, 'claims', request.resource.data.key))
+          && get(docPath(code, 'slips', request.resource.data.key)).data.shaker == request.resource.data.shaker
           && request.resource.data.shaker in getAfter(bucketPath(code)).data.drawnShakers
-          && !(request.resource.data.shaker in get(bucketPath(code)).data.drawnShakers)
-          && request.resource.data.friend in getAfter(bucketPath(code)).data.takenFriends
-          && !(request.resource.data.friend in get(bucketPath(code)).data.takenFriends);
+          && !(request.resource.data.shaker in get(bucketPath(code)).data.drawnShakers);
       }
     }
   }
