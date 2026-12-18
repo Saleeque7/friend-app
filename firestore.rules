@@ -8,14 +8,14 @@ rules_version = '2';
 //   buckets/{code}/owners/{uid}    devices that proved they know the password (organizers)
 //   buckets/{code}/draws/{id}      the actual pairs (shaker -> friend). Only organizers can read.
 //
-// Replace ADMIN_UID_HERE with the UID of your admin user
-// (Firebase console -> Authentication -> Users -> copy "User UID").
+// isAdmin() below holds the UID of the admin user
+// (Firebase console -> Authentication -> Users -> "User UID").
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
-    function isAdmin() { return signedIn() && request.auth.uid in ['ADMIN_UID_HERE']; }
+    function isAdmin() { return signedIn() && request.auth.uid in ['uyJKfSDijWVUZEPX1SjthpV4qc02']; }
     function bucketPath(code) { return /databases/$(database)/documents/buckets/$(code); }
     function isOwner(code) {
       return signedIn()
@@ -47,6 +47,11 @@ service cloud.firestore {
     // Super admin can do everything.
     match /{document=**} {
       allow read, write: if isAdmin();
+    }
+
+    // Site-wide settings (home page title & tagline). Everyone reads, only admin writes (rule above).
+    match /site/{docId} {
+      allow get: if true;
     }
 
     match /buckets/{code} {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import PageHeader from '../components/PageHeader.jsx'
 import {
   adminDeleteBucket, adminListBuckets, adminLogin, adminLogout, currentAdminEmail,
+  DEFAULT_SITE, saveSite, watchSite,
 } from '../lib/firebase.js'
 
 // Super admin: sees and deletes every bucket. Reached only via #/admin.
@@ -80,6 +81,82 @@ function Login({ onLogin }) {
   )
 }
 
+function SiteSettings({ toast }) {
+  const [saved, setSaved] = useState(null)
+  const [form, setForm] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(
+    () =>
+      watchSite((s) => {
+        setSaved(s)
+        setForm((f) => f ?? { title: s.title, tagline: s.tagline })
+      }),
+    []
+  )
+
+  if (!form) return null
+  const dirty = form.title !== saved.title || form.tagline !== saved.tagline
+
+  async function save(e) {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await saveSite(form)
+      toast('✅ Home page updated')
+    } catch (err) {
+      toast(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Home page title</h2>
+        <p className="muted">The big title and text everyone sees on the home page.</p>
+      </div>
+      <div className="title-preview" aria-hidden>
+        <span>{form.title || DEFAULT_SITE.title}</span>
+      </div>
+      <form className="form" onSubmit={save}>
+        <label>
+          <span>Title</span>
+          <input
+            value={form.title}
+            maxLength={60}
+            onChange={(e) => setForm({ ...form, title: e.target.value })}
+            placeholder={DEFAULT_SITE.title}
+          />
+        </label>
+        <label>
+          <span>Tagline</span>
+          <textarea
+            rows={2}
+            maxLength={220}
+            value={form.tagline}
+            onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+          />
+        </label>
+        <div className="card-foot">
+          <button className="btn btn-red btn-lg" disabled={!dirty || busy}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!dirty}
+            onClick={() => setForm({ title: saved.title, tagline: saved.tagline })}
+          >
+            Discard
+          </button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
 function Dashboard({ email, toast, onLogout }) {
   const [buckets, setBuckets] = useState(null)
   const [error, setError] = useState('')
@@ -112,7 +189,7 @@ function Dashboard({ email, toast, onLogout }) {
       <PageHeader
         align="left"
         eyebrow={`Admin · ${email}`}
-        title="All buckets"
+        title="Dashboard"
         actions={
           <>
             <a href="#/" className="btn btn-outline sm">Home</a>
@@ -122,7 +199,13 @@ function Dashboard({ email, toast, onLogout }) {
         }
       />
       <div className="container page-body">
+        <SiteSettings toast={toast} />
+
         <section className="card">
+          <div className="card-head">
+            <h2>Buckets</h2>
+            <p className="muted">Every bucket created on the site.</p>
+          </div>
           {error ? (
             <p className="error">{error}</p>
           ) : !buckets ? (

@@ -22,10 +22,6 @@ export default function App() {
   const [p0, p1, p2] = route.split('/').filter(Boolean)
   const code = normalizeCode(p1)
 
-  useEffect(() => {
-    if (p0 !== 'b') document.title = 'Xmas Friend Finder'
-  }, [p0])
-
   let page
   if (!configured && p0) page = <Setup />
   else if (p0 === 'create') page = <CreateBucket toast={setToast} />

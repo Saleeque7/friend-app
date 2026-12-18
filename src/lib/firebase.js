@@ -282,6 +282,36 @@ export async function deleteBucket(code) {
   }
 }
 
+/* ---------------- site settings (home page title) ---------------- */
+export const DEFAULT_SITE = {
+  title: 'Xmas Friend Finder',
+  tagline:
+    'Create a private bucket for your family, friends or team. Everyone shakes it on their own phone and finds their Secret Friend, with a reveal worth remembering.',
+}
+
+export function watchSite(onData) {
+  if (!configured) {
+    onData(DEFAULT_SITE)
+    return () => {}
+  }
+  return onSnapshot(
+    doc(db, 'site', 'settings'),
+    (snap) => onData({ ...DEFAULT_SITE, ...(snap.exists() ? snap.data() : {}) }),
+    () => onData(DEFAULT_SITE)
+  )
+}
+
+export async function saveSite({ title, tagline }) {
+  try {
+    await setDoc(doc(db, 'site', 'settings'), {
+      title: title.trim() || DEFAULT_SITE.title,
+      tagline: tagline.trim(),
+    })
+  } catch (e) {
+    throw friendly(e)
+  }
+}
+
 /* ---------------- super admin ---------------- */
 export async function adminLogin(email, password) {
   if (!configured) throw new Error('Firebase is not configured')

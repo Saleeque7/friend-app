@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Snow from '../components/Snow.jsx'
-import BucketArt from '../components/BucketArt.jsx'
+import HeroArt from '../components/HeroArt.jsx'
 import { navigate } from '../lib/router.js'
-import { myBuckets, normalizeCode } from '../lib/firebase.js'
+import { myBuckets, normalizeCode, watchSite } from '../lib/firebase.js'
 
 const STEPS = [
   {
@@ -31,7 +31,13 @@ const RULES = [
 
 export default function Landing() {
   const [code, setCode] = useState('')
+  const [site, setSite] = useState(null)
   const mine = myBuckets()
+
+  useEffect(() => watchSite(setSite), [])
+  useEffect(() => {
+    if (site?.title) document.title = site.title
+  }, [site?.title])
 
   const join = (e) => {
     e.preventDefault()
@@ -51,22 +57,18 @@ export default function Landing() {
         <Snow count={34} />
         <div className="container hero-grid">
           <div className="hero-copy">
-            <span className="eyebrow">🎅 Secret Christmas Friend</span>
-            <h1 className="hero-title">Xmas Friend Finder</h1>
-            <p className="hero-tagline">
-              Create a private bucket for your family, friends or team. Everyone shakes it on their own
-              phone and finds their Secret Friend, with a reveal worth remembering.
-            </p>
+            <h1 className="hero-title">
+              <span className="title-santa" aria-hidden>🎅</span>
+              {site ? site.title : <span className="title-skeleton">&nbsp;</span>}
+            </h1>
+            {site?.tagline && <p className="hero-tagline">{site.tagline}</p>}
             <div className="hero-cta">
               <a href="#/create" className="btn btn-white btn-lg">Create a Bucket →</a>
               <a href="#how" className="btn btn-outline btn-lg" onClick={scrollToHow}>How it works</a>
             </div>
           </div>
 
-          <div className="hero-art">
-            <div className="hero-plate" />
-            <BucketArt size={300} />
-          </div>
+          <HeroArt />
         </div>
       </section>
 
