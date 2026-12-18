@@ -105,13 +105,17 @@ export default function Landing() {
           <ul className="my-buckets">
             {mine.map((b) => (
               <li key={b.code}>
-                <a href={`#/b/${b.code}/manage`} className="my-bucket">
-                  <span className="mb-icon">🪣</span>
-                  <span className="mb-text">
-                    <strong>{b.title}</strong>
-                    <small>Code {b.code}</small>
+                <a href={`#/b/${b.code}/manage`} className="my-bucket" title={b.title}>
+                  <span className="mb-top">
+                    <span className="mb-icon">🪣</span>
+                    <strong className="mb-title">{b.title}</strong>
                   </span>
-                  <span className="mb-go">Manage →</span>
+                  <span className="mb-foot">
+                    <span className="mb-code">{b.code}</span>
+                    <span className="mb-go">
+                      Manage <span className="mb-arrow">→</span>
+                    </span>
+                  </span>
                 </a>
               </li>
             ))}

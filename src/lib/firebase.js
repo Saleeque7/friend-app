@@ -252,20 +252,11 @@ export async function lockBucket(code) {
   await deleteDoc(doc(db, 'buckets', code, 'owners', user.uid)).catch(() => {})
 }
 
-/** Live list of every sealed pair (organizer only). */
-export function watchPairs(code, onData, onError) {
-  return onSnapshot(
-    sub(code, 'slips'),
-    (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-    (e) => onError(friendly(e))
-  )
-}
-
 /**
- * Organizer only: pre-draw a secret friend for everyone who hasn't drawn yet.
- * Pairs of people who already drew are kept (including ones from the old
- * draw system, read from the legacy `draws` collection).
- * Pass `nextMembers` to change the name list and reseal in one go.
+ * Organizer only: pre-draw a secret friend for everyone.
+ * The organizer's device writes the pairs but can never read them back
+ * (see firestore.rules): the organizer only sees their own friend, by drawing.
+ * Pass `nextMembers` to change the name list and reshuffle in one go.
  */
 export async function sealBucket(code, nextMembers) {
   try {
@@ -274,13 +265,15 @@ export async function sealBucket(code, nextMembers) {
     const b = snap.data()
     const members = nextMembers ?? b.members
     const drawn = new Set(b.drawnShakers.map(lower))
+    if (drawn.size && (nextMembers || b.sealed))
+      throw new Error('The draw has already started. Reset the draw to change it.')
 
-    // pairs that are already fixed because that person has drawn
+    // Buckets from the old draw system: people who already drew keep their friend.
     const fixed = new Map()
+    let legacy = null
     if (drawn.size) {
-      const [slips, legacy] = await Promise.all([getDocs(sub(code, 'slips')), getDocs(sub(code, 'draws'))])
+      legacy = await getDocs(sub(code, 'draws'))
       legacy.forEach((d) => fixed.set(lower(d.data().shaker), d.data().friend))
-      slips.forEach((d) => drawn.has(lower(d.data().shaker)) && fixed.set(lower(d.data().shaker), d.data().friend))
       for (const s of drawn) if (!fixed.has(s)) throw new Error('Some draws are missing. Please reset the draw.')
     }
 
@@ -290,12 +283,17 @@ export async function sealBucket(code, nextMembers) {
     const pairs = members.length >= 2 ? derange(shakers, pool) : []
     for (const m of members) if (fixed.has(lower(m))) pairs.push([m, fixed.get(lower(m))])
 
+    // slip ids come from names, so stale slips can be deleted without reading them
     const keep = new Set(pairs.map(([s]) => slipKey(code, s)))
-    const old = await getDocs(sub(code, 'slips'))
     const ops = []
-    old.forEach((d) => !keep.has(d.id) && ops.push((batch) => batch.delete(d.ref)))
+    for (const m of b.members) {
+      const key = slipKey(code, m)
+      if (!keep.has(key)) ops.push((batch) => batch.delete(doc(db, 'buckets', code, 'slips', key)))
+    }
     for (const [shaker, friend] of pairs)
       ops.push((batch) => batch.set(doc(db, 'buckets', code, 'slips', slipKey(code, shaker)), { shaker, friend }))
+    // old readable pairs are moved into secret slips, then removed
+    legacy?.forEach((d) => ops.push((batch) => batch.delete(d.ref)))
     await commitChunks(ops, [
       (batch) => batch.update(bucketRef(code), { members, takenFriends: [], sealed: members.length >= 2 }),
     ])
@@ -345,7 +343,12 @@ export async function changePassword(code, newPassword) {
 
 async function deleteBucketDocs(code) {
   const ops = []
-  for (const name of ['draws', 'slips', 'claims', 'drawers', 'secrets']) {
+  const bucket = await getDoc(bucketRef(code))
+  for (const m of bucket.data()?.members ?? []) {
+    const key = slipKey(code, m) // slips can't be listed, so delete them by name
+    ops.push((batch) => batch.delete(doc(db, 'buckets', code, 'slips', key)))
+  }
+  for (const name of ['draws', 'claims', 'drawers', 'secrets']) {
     const snap = await getDocs(sub(code, name))
     snap.forEach((d) => ops.push((batch) => batch.delete(d.ref)))
   }

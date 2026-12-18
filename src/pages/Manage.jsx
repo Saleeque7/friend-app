@@ -3,7 +3,7 @@ import PageHeader from '../components/PageHeader.jsx'
 import { navigate } from '../lib/router.js'
 import {
   changePassword, deleteBucket, isOrganizer, lockBucket, resetDraws, saveMembers, sealBucket,
-  unlockBucket, updateBucket, watchBucket, watchPairs,
+  unlockBucket, updateBucket, watchBucket,
 } from '../lib/firebase.js'
 
 const lower = (s) => s.trim().toLowerCase()
@@ -96,12 +96,10 @@ function Unlock({ code, onOpen }) {
 function Dashboard({ code, toast, onLock }) {
   const [tab, setTab] = useState('names')
   const [bucket, setBucket] = useState(null)
-  const [slips, setSlips] = useState([])
   const [error, setError] = useState('')
   const sealing = useRef(false)
 
   useEffect(() => watchBucket(code, setBucket, (e) => setError(e.message)), [code])
-  useEffect(() => watchPairs(code, setSlips, () => {}), [code])
 
   // Buckets from before sealed draws (or never sealed): pre-draw them now.
   const needsSeal = bucket && !bucket.sealed && bucket.members.length >= 2
@@ -113,11 +111,6 @@ function Dashboard({ code, toast, onLock }) {
       .finally(() => { sealing.current = false })
   }, [needsSeal, code, toast])
 
-  // only pairs of people who have actually drawn, in the order they drew
-  const order = new Map((bucket?.drawnShakers ?? []).map((s, i) => [s.toLowerCase(), i]))
-  const pairs = slips
-    .filter((p) => order.has(lower(p.shaker)))
-    .sort((a, b) => order.get(lower(a.shaker)) - order.get(lower(b.shaker)))
   useEffect(() => {
     if (bucket?.title) document.title = `${bucket.title} · Manage`
   }, [bucket?.title])
@@ -160,7 +153,7 @@ function Dashboard({ code, toast, onLock }) {
             🪣 Names <span className="pill">{bucket.members.length}</span>
           </button>
           <button className={tab === 'results' ? 'active' : ''} onClick={() => setTab('results')}>
-            🎁 Results <span className="pill">{pairs.length}</span>
+            🎁 Progress <span className="pill">{bucket.drawnShakers.length}</span>
           </button>
           <button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>
             ⚙️ Settings
@@ -168,7 +161,7 @@ function Dashboard({ code, toast, onLock }) {
         </nav>
 
         {tab === 'names' && <NamesPanel code={code} bucket={bucket} toast={toast} />}
-        {tab === 'results' && <ResultsPanel code={code} bucket={bucket} pairs={pairs} toast={toast} />}
+        {tab === 'results' && <ResultsPanel code={code} bucket={bucket} toast={toast} />}
         {tab === 'settings' && <SettingsPanel key={bucket.title} code={code} bucket={bucket} toast={toast} />}
       </div>
       {bucket.members.length >= 2 && <DrawFab code={code} />}
@@ -356,8 +349,9 @@ function NamesPanel({ code, bucket, toast }) {
   )
 }
 
-function ResultsPanel({ code, bucket, pairs, toast }) {
-  const [show, setShow] = useState(false)
+function ResultsPanel({ code, bucket, toast }) {
+  const drawn = new Set(bucket.drawnShakers.map(lower))
+  const waiting = bucket.members.filter((m) => !drawn.has(lower(m)))
 
   async function reset() {
     if (!confirm('Reset all draws? Every name goes back into the bucket and everyone draws again.')) return
@@ -382,36 +376,48 @@ function ResultsPanel({ code, bucket, pairs, toast }) {
 
   return (
     <section className="card">
-      <div className="card-head row">
-        <div>
-          <h2>Matched friends</h2>
-          <p className="muted">{bucket.drawnShakers.length} of {bucket.members.length} people have drawn</p>
-        </div>
-        {pairs.length > 0 && (
-          <button className="btn btn-ghost sm" onClick={() => setShow((s) => !s)}>
-            {show ? '🙈 Hide' : '👀 Show'}
-          </button>
-        )}
+      <div className="card-head">
+        <h2>Draw progress</h2>
+        <p className="muted">
+          {bucket.drawnShakers.length} of {bucket.members.length} people have drawn. Pairs stay secret, even
+          from you. Draw yourself to see your own friend.
+        </p>
       </div>
 
-      {pairs.length === 0 ? (
+      {bucket.members.length === 0 ? (
         <div className="empty">
           <div className="empty-bucket">🎁</div>
-          <p>No one has drawn yet.</p>
+          <p>No names in the bucket yet.</p>
         </div>
       ) : (
-        <ul className="pairs">
-          {pairs.map((p) => (
-            <li key={p.id} className="pair">
-              <span className="who">
-                <span className="avatar">{p.shaker[0]?.toUpperCase()}</span>
-                {p.shaker}
-              </span>
-              <span className="arrow">➜</span>
-              <span className={`friend ${show ? '' : 'blur'}`}>🎁 {show ? p.friend : '••••••'}</span>
-            </li>
-          ))}
-        </ul>
+        <>
+          <h3 className="progress-label">✅ Drawn ({bucket.drawnShakers.length})</h3>
+          {bucket.drawnShakers.length ? (
+            <ul className="chips">
+              {bucket.drawnShakers.map((m) => (
+                <li key={m} className="chip done">
+                  <span className="avatar">{m[0]?.toUpperCase()}</span>
+                  <span className="chip-name">{m}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted small">No one yet.</p>
+          )}
+          <h3 className="progress-label">⏳ Still to draw ({waiting.length})</h3>
+          {waiting.length ? (
+            <ul className="chips">
+              {waiting.map((m) => (
+                <li key={m} className="chip">
+                  <span className="avatar">{m[0]?.toUpperCase()}</span>
+                  <span className="chip-name">{m}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted small">Everyone has drawn! 🎉</p>
+          )}
+        </>
       )}
 
       <div className="card-foot">

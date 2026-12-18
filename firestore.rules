@@ -7,7 +7,7 @@ rules_version = '2';
 //   buckets/{code}/secrets/{hash}  doc id = SHA-256 of the bucket password. Never readable.
 //   buckets/{code}/owners/{uid}    devices that proved they know the password (organizers)
 //   buckets/{code}/slips/{key}     pre-drawn pairs {shaker, friend}, written by the organizer.
-//                                  Readable by organizers, and by the one device that claimed it.
+//                                  Readable ONLY by the one device that claimed it (not the organizer).
 //   buckets/{code}/claims/{key}    binds a slip to the device that drew it {uid}
 //   buckets/{code}/drawers/{uid}   one per device: a device can draw only once per bucket
 //   buckets/{code}/draws/{id}      legacy pairs from the old draw system. Only organizers can read.
@@ -110,9 +110,10 @@ service cloud.firestore {
         allow read, delete: if isOwner(code);
       }
 
-      // the secret pairs: organizer, or the single device that claimed this slip
+      // the secret pairs. The organizer can write them but never read them:
+      // only the single device that claimed a slip can open it.
       match /slips/{key} {
-        allow read, write: if isOwner(code);
+        allow write: if isOwner(code);
         allow get: if signedIn()
           && exists(docPath(code, 'claims', key))
           && get(docPath(code, 'claims', key)).data.uid == request.auth.uid;
