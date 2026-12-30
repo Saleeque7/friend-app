@@ -52,15 +52,36 @@ function shuffle(list) {
   return a
 }
 
-/** Randomly pair every shaker with a friend from `friends`, never themselves. */
-function derange(shakers, friends) {
+/**
+ * Randomly pair every shaker with a friend from `friends`, never themselves,
+ * and never two people who got each other (A -> B and B -> A).
+ * `fixed` holds pairs that are already decided (lowercase shaker -> friend).
+ * A swap is only unavoidable with 2 people, or when already-decided pairs force
+ * it: then the pairing with the fewest swaps is used.
+ */
+function derange(shakers, friends, fixed = new Map()) {
   if (shakers.length !== friends.length) throw new Error('Names and slips do not match. Please reset the draw.')
   if (!shakers.length) return []
+  let best = null
+  let bestSwaps = Infinity
   for (let attempt = 0; attempt < 5000; attempt++) {
     const f = shuffle(friends)
-    if (shakers.every((s, i) => lower(s) !== lower(f[i]))) return shakers.map((s, i) => [s, f[i]])
+    if (!shakers.every((s, i) => lower(s) !== lower(f[i]))) continue
+    const gives = new Map()
+    fixed.forEach((friend, shaker) => gives.set(lower(shaker), lower(friend)))
+    shakers.forEach((s, i) => gives.set(lower(s), lower(f[i])))
+    let swaps = 0
+    gives.forEach((friend, shaker) => {
+      if (shaker < friend && gives.get(friend) === shaker) swaps++
+    })
+    if (swaps < bestSwaps) {
+      best = shakers.map((s, i) => [s, f[i]])
+      bestSwaps = swaps
+      if (!swaps) break
+    }
   }
-  throw new Error('Could not pair the remaining names. Please reset the draw.')
+  if (!best) throw new Error('Could not pair the remaining names. Please reset the draw.')
+  return best
 }
 
 function friendly(err) {
@@ -280,7 +301,7 @@ export async function sealBucket(code, nextMembers) {
     const taken = new Set([...fixed.values()].map(lower))
     const shakers = members.filter((m) => !drawn.has(lower(m)))
     const pool = members.filter((m) => !taken.has(lower(m)))
-    const pairs = members.length >= 2 ? derange(shakers, pool) : []
+    const pairs = members.length >= 2 ? derange(shakers, pool, fixed) : []
     for (const m of members) if (fixed.has(lower(m))) pairs.push([m, fixed.get(lower(m))])
 
     // slip ids come from names, so stale slips can be deleted without reading them
